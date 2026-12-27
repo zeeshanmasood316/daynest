@@ -8,21 +8,65 @@ const tags=['Work','Personal','Study','Health'],pad=x=>String(x).padStart(2,'0')
 function first(day){return {name:'there',items:[],tasks:[['Morning walk',480,30,3,true],['Design review',570,60,0,false,true],['Finish DSP assignment',null,45,2,false,true],['Lunch with friends',780,60,1],['Review project notes',null,30,0],['Pick up groceries',null,20,1]].map(([title,time,dur,i,done,star],n)=>({id:id(),title,time,dur,tag:tags[i],done,star,date:day,fixed:n===1||n===3,sample:true}))}}
 export default function Home(){
  const [data,set]=state(null),[day,D]=state(''),[page,P]=state('My day'),[modal,M]=state(''),[edit,E]=state({}),[menu,B]=state(false),[dark,F]=state(false),[query,Q]=state(''),[line,L]=state(''),[filter,H]=state('All'),[msg,A]=state(''),[status,S]=state('Loading'),[answer,R]=state(''),[now,N]=state(new Date()),[seconds,T]=state(0)
- const sync=useRef(null),focus=useRef(null),rev=useRef(0),stack=useRef([]),queue=useRef(Promise.resolve()),timer=useRef(),failed=useRef(false)
- useEffect(()=>{let today=iso(new Date());D(today);F(localStorage.theme==='dark')
- sync.current=localStorage.daynestKey ||= Array.from(crypto.getRandomValues(new Uint8Array(32)),b=>b.toString(16).padStart(2,'0')).join('')
- fetch('/api/plan',{headers:{'x-daynest-key':sync.current}}).then(async r=>{if(!r.ok)throw Error();let row=await r.json();rev.current=row.revision;set(row.data?JSON.parse(row.data):first(today));S('Saved')}).catch(()=>S('Could not open planner'))
+ const sync=useRef(null),focus=useRef(null),rev=useRef(0),stack=useRef([]),queue=useRef(Promise.resolve()),timer=useRef()
+ const version=useRef(0),cached=useRef(false)
+ function remember(data,pending){
+   try{localStorage.setItem('plan:'+sync.current,JSON.stringify({data,pending,revision:rev.current}));cached.current=true}
+   catch{cached.current=false}
+ }
+ function localStatus(){S(cached.current?'Saved locally':'Unsaved')}
+ function send(next){
+   const v=++version.current
+   remember(next,true)
+   S('Saving…')
+   queue.current=queue.current.then(async()=>{
+     if(v!==version.current)return
+     const r=await fetch('/api/plan',{method:'PUT',signal:AbortSignal.timeout(14000),headers:{'x-daynest-key':sync.current,'Content-Type':'application/json'},body:JSON.stringify({revision:rev.current,data:next})})
+     if(!r.ok)throw Error()
+     rev.current=(await r.json()).revision
+     if(v===version.current){remember(next,false);S('Saved')}
+     else try{const item=JSON.parse(localStorage.getItem('plan:'+sync.current));if(item?.pending)remember(item.data,true)}catch{}
+   }).catch(()=>{if(v===version.current)localStatus()})
+ }
+ useEffect(()=>{
+ let today=iso(new Date());D(today)
+ let cache,active=true
+ const fresh=()=>Array.from(crypto.getRandomValues(new Uint8Array(32)),b=>b.toString(16).padStart(2,'0')).join('')
+ try{
+   F(localStorage.theme==='dark')
+   sync.current=localStorage.daynestKey ||= fresh()
+   cache=JSON.parse(localStorage.getItem('plan:'+sync.current))
+   if(cache?.data){rev.current=cache.revision;cached.current=true}
+ }catch{sync.current ||= fresh()}
+ const initial=cache?.data||first(today)
+ set(initial);S('Syncing…')
+ async function refresh(){
+   if(!active||version.current)return
+   try{
+     const r=await fetch('/api/plan',{cache:'no-store',signal:AbortSignal.timeout(9000),headers:{'x-daynest-key':sync.current}})
+     if(!r.ok)throw Error()
+     const row=await r.json()
+     if(!active||version.current)return
+     if(cache?.pending){
+       if(row.revision===cache.revision)send(initial)
+       else if(row.data===JSON.stringify(initial)){rev.current=row.revision;remember(initial,false);S('Saved')}
+       else S('Sync conflict')
+       return
+     }
+     if(!row.data&&cache?.revision)throw Error()
+     const plan=row.data?JSON.parse(row.data):initial
+     rev.current=row.revision;set(plan);remember(plan,false);S('Saved')
+   }catch{if(active&&!version.current){remember(initial,!!cache?.pending);localStatus()}}
+ }
+ refresh()
  let tick=setInterval(()=>N(new Date()),15000)
  function key(e){if(e.key==='Escape'){M('');B(false)}if((e.metaKey||e.ctrlKey)&&e.key==='k'){e.preventDefault();Q('');M('Search')}}
- window.addEventListener('keydown',key);return()=>{clearInterval(tick);window.removeEventListener('keydown',key)}},[])
+ window.addEventListener('keydown',key);return()=>{active=false;clearInterval(tick);window.removeEventListener('keydown',key)}},[])
  useEffect(()=>{if(seconds>0){let a=setTimeout(()=>{let a=focus.current;if(!a)return T(seconds-1);let left=Math.max(0,Math.ceil((a.end-Date.now())/1000));T(left);if(!left){focus.current=null;let v=data[a.day]||{};save({[a.day]:{...v,focus:(v.focus||0)+a.n}},'Focus complete')}},1000);return()=>clearTimeout(a)}},[seconds,data])
  function notice(s){A(s);clearTimeout(timer.current);timer.current=setTimeout(()=>A(''),4800)}
  function save(diff,message='Updated',undo=false){
  if(!undo){stack.current.push(data);if(stack.current.length>40)stack.current.shift()}
- let next={...data,...diff};set(next);M('');notice(message);S('Saving…')
- queue.current=queue.current.then(async()=>{if(failed.current){S('Unsaved • reload');return}
- let r=await fetch('/api/plan',{method:'PUT',headers:{'x-daynest-key':sync.current,'Content-Type':'application/json'},body:JSON.stringify({revision:rev.current,data:next})})
- if(!r.ok)throw Error();rev.current=(await r.json()).revision;S('Saved')}).catch(()=>{failed.current=true;S('Unsaved • reload')})
+ let next={...data,...diff};set(next);M('');notice(message);send(next)
  }
  if(!data)return <center style={{padding:'20vh'}}><Sunrise/><h2>Daynest</h2>{status} {status!=='Loading'&&<button onClick={()=>location.reload()}>Retry</button>}</center>
  const {tasks,items,name}=data,today=iso(now),daily=tasks.filter(t=>t.date===day),agenda=daily.filter(t=>t.time!=null).sort((a,b)=>a.time-b.time),done=daily.filter(t=>t.done).length,start=day===today?Math.max(480,Math.ceil((now.getHours()*60+now.getMinutes())/5)*5):480
@@ -56,7 +100,7 @@ export default function Home(){
  return <div className={dark?'dark':''}>
  {menu&&<div className="shade" onClick={()=>B(false)}/>}
  <aside className={menu?'shown':''}><strong><Sunrise/>Daynest</strong><nav>{Object.entries(nav).map(([p,I],i)=><div key={p}>{[0,3,9].includes(i)&&<label>{i===0?'Planner':i===3?'Life':'Spaces'}</label>}<button className={page===p?'selected':''} onClick={()=>go(p)}><I/>{p}{p==='Tasks'&&<small>{tasks.filter(t=>!t.done).length}</small>}</button></div>)}</nav><button onClick={()=>M('Settings')}><Settings/>Settings</button></aside>
- <main><header><button className="mobile" onClick={()=>B(true)} aria-label="Menu"><Menu/></button><Icon/><b>{page}</b><div className="spacer"/><button title={status} onClick={()=>M('Settings')}><CloudCheck/>{status!=='Saved'&&status}</button><button aria-label="Search" onClick={()=>{Q('');M('Search')}}><Search/></button><button aria-label="Theme" onClick={()=>{localStorage.theme=dark?'light':'dark';F(!dark)}}>{dark?<Sun/>:<Moon/>}</button><button className="avatar" onClick={()=>M('Settings')}>{name[0].toUpperCase()}</button></header>
+ <main><header><button className="mobile" onClick={()=>B(true)} aria-label="Menu"><Menu/></button><Icon/><b>{page}</b><div className="spacer"/><button title={status} onClick={()=>M('Settings')}><CloudCheck/>{status!=='Saved'&&status}</button><button aria-label="Search" onClick={()=>{Q('');M('Search')}}><Search/></button><button aria-label="Theme" onClick={()=>{try{localStorage.theme=dark?'light':'dark'}catch{}F(!dark)}}>{dark?<Sun/>:<Moon/>}</button><button className="avatar" onClick={()=>M('Settings')}>{name[0].toUpperCase()}</button></header>
  <article><section className="hero"><div className="flex"><CalendarDays/>{fmt(day,{weekday:'long',month:'long',day:'numeric'})}</div><h1>{home?(day===today?'Good '+(now.getHours()<12?'morning':now.getHours()<17?'afternoon':'evening')+', '+name:'Your day'):page}</h1>
  {home&&<><div>{daily.length-done} tasks left · {agenda.reduce((n,t)=>n+t.dur,0)} min scheduled</div><div className="ring" style={{'--angle':360*done/(daily.length||1)+'deg'}}><center><small>Day progress</small><strong>{Math.round(done*100/(daily.length||1))}%</strong>{done} of {daily.length} done</center></div></>}
  {home?<button className="primary"  onClick={()=>auto()}><Sparkles/>Plan my day</button>:<button className="primary" onClick={()=>f?addItem():task()}><Plus/>{f?'New entry':'New task'}</button>}
@@ -81,7 +125,7 @@ export default function Home(){
  {seconds>0&&<button className="toast" onClick={()=>{focus.current=null;T(0)}}>{Math.floor(seconds/60)}:{pad(seconds%60)} · Stop</button>}
  <button className="assistant primary" onClick={()=>{R('');M('Planner assistant')}}><Sparkles/>Ask Daynest</button>
  {modal&&<div className="overlay" onMouseDown={e=>{if(e.target===e.currentTarget)M('')}}><section role="dialog" className="card dialog"><div className="head"><h2>{modal}</h2><div className="spacer"/><button onClick={()=>M('')}><X/></button></div>
- {modal==='Focus timer'?<><p>Choose a session. Keep Daynest open to log your minutes.</p>{[25,50].map(n=><button key={n} className="link" onClick={()=>{T(n*60);focus.current={day,n,end:Date.now()+n*60000};M('')}}>Start {n} minutes</button>)}</>:modal==='Settings'?<form onSubmit={e=>{e.preventDefault();save({name:e.target.display.value.trim()||name})}}><label>Display name<input name="display" maxLength="24" defaultValue={name}/></label><button className="primary">Save profile</button><p>{status}</p><a download="daynest.json" href={'data:application/json;charset=utf-8,'+encodeURIComponent(JSON.stringify(data))}>Download backup</a>{tasks.some(t=>t.sample)&&<button type="button" className="link" onClick={()=>save({tasks:tasks.filter(t=>!t.sample)},'Examples removed')}>Remove example tasks</button>}<details><summary>Sync across devices</summary><p>Save a change first. Anyone with this key can view and edit your plan. Keep a copy before clearing browser data.</p>
+ {modal==='Focus timer'?<><p>Choose a session. Keep Daynest open to log your minutes.</p>{[25,50].map(n=><button key={n} className="link" onClick={()=>{T(n*60);focus.current={day,n,end:Date.now()+n*60000};M('')}}>Start {n} minutes</button>)}</>:modal==='Settings'?<form onSubmit={e=>{e.preventDefault();save({name:e.target.display.value.trim()||name})}}><label>Display name<input name="display" maxLength="24" defaultValue={name}/></label><button className="primary">Save profile</button><p>{status}</p>{['Saved locally','Unsaved','Sync conflict'].includes(status)&&<><small>{status==='Sync conflict'?'The cloud plan changed. Download a backup before switching devices.':'Cloud sync is unavailable. Keep this browser’s data or download a backup.'}</small><button type="button" onClick={()=>location.reload()}>Retry sync</button></>}<a download="daynest.json" href={'data:application/json;charset=utf-8,'+encodeURIComponent(JSON.stringify(data))}>Download backup</a>{tasks.some(t=>t.sample)&&<button type="button" className="link" onClick={()=>save({tasks:tasks.filter(t=>!t.sample)},'Examples removed')}>Remove example tasks</button>}<details><summary>Sync across devices</summary><p>Save a change first. Anyone with this key can view and edit your plan. Keep a copy before clearing browser data.</p>
 <button type="button" className="link" onClick={async()=>{try{await navigator.clipboard.writeText(sync.current);notice('Private key copied')}catch{notice('Allow clipboard access to copy')}}}>Copy private sync key</button>
 <input type="password" name="syncKey" autoComplete="off" placeholder="Key from another device"/>
 <button type="button" className="link" onClick={async e=>{const key=e.currentTarget.form.syncKey.value.trim();if(!/^[a-f0-9]{64}$/.test(key))return notice('Check your key');try{let r=await fetch('/api/plan',{headers:{'x-daynest-key':key}});if(!r.ok||!(await r.json()).data)return notice('No saved plan found');if(confirm('Switch plans? Save your current key first to return.')){localStorage.daynestKey=key;location.reload()}}catch{notice('Could not connect')}}}>Open saved plan</button></details>

@@ -1,4 +1,4 @@
-import {get,put} from '@vercel/blob'
+import {get,put,list} from '@vercel/blob'
 import {createHash} from 'node:crypto'
 
 const options={access:'private'}
@@ -10,9 +10,18 @@ function pathFor(req){
 export async function GET(req){
   const path=pathFor(req)
   if(!path)return new Response(null,{status:401})
-  const file=await get(path,{...options,useCache:false})
-  const row=file ? {data:await new Response(file.stream).text(),revision:file.blob.etag} : {data:null,revision:0}
-  return Response.json(row,{headers:{'Cache-Control':'private,no-store'}})
+  const headers={'Cache-Control':'private,no-store','Vary':'x-daynest-key'}
+  try {
+    const {blobs}=await list({prefix:path,limit:1})
+    const entry=blobs.find(b=>b.pathname===path)
+    if(!entry)return Response.json({data:null,revision:0},{headers})
+    const file=await get(entry.url,{...options,useCache:false})
+    if(!file?.stream || !file.blob.etag)throw Error('Missing plan')
+    return Response.json({data:await new Response(file.stream).text(),revision:file.blob.etag},{headers})
+  } catch(error) {
+    console.error('Plan read failed',error.name,error.message?.match(/\b[45]\d\d\b/)?.[0])
+    return new Response(null,{status:503,headers})
+  }
 }
 export async function PUT(req){
   const path=pathFor(req)
@@ -25,6 +34,7 @@ export async function PUT(req){
       ...(revision?{allowOverwrite:true,ifMatch:revision}:{allowOverwrite:false})})
     return Response.json({revision:saved.etag})
   }catch(error){
+    console.error('Plan write failed',error.name,error.message?.match(/\b[45]\d\d\b/)?.[0])
     return new Response(null,{status:/precondition|already exists/i.test(error.name+' '+error.message)?409:503})
   }
 }
